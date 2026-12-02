@@ -27,9 +27,12 @@ import {
   formatTokenAmount,
   formatUsdCompact,
 } from '@/lib/tokens';
-import type { QuoteResponse, TokenQuote } from '@/lib/coingecko';
+import { buildCheckoutQuote, type QuoteResponse, type TokenQuote } from '@/lib/coingecko';
+import { buildPaymentTransaction, fetchWalletHoldings } from '@/lib/solana';
 import { CoinGeckoBadge } from './CoinGeckoBadge';
 import { QrCodeBox } from './QrCodeBox';
+
+const IS_STATIC = process.env.NEXT_PUBLIC_STATIC_EXPORT === '1';
 
 interface PhantomProvider {
   isPhantom?: boolean;
@@ -150,15 +153,39 @@ export function CheckoutClient() {
     setLoading(true);
     setError(null);
     try {
-      const qs = new URLSearchParams({
-        currency,
-        amount: String(amount),
-      });
-      if (walletAddress) qs.set('wallet', walletAddress);
-      const res = await fetch(`/api/quote?${qs.toString()}`, { cache: 'no-store' });
-      const data = (await res.json()) as QuoteApiPayload;
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not load live CoinGecko quote.');
+      let data: QuoteApiPayload;
+      if (IS_STATIC) {
+        let holdings: Record<string, { amount: number; decimals: number }> | undefined;
+        let walletError: string | null = null;
+        if (walletAddress) {
+          try {
+            holdings = await fetchWalletHoldings(walletAddress);
+          } catch {
+            walletError = 'Live RPC balance lookup rate-limited; showing live CoinGecko rates.';
+          }
+        }
+        const q = await buildCheckoutQuote({
+          currency,
+          fiatAmount: amount,
+          walletBalances: holdings,
+        });
+        data = {
+          ...q,
+          wallet: walletAddress || null,
+          walletTokenCount: holdings ? Object.keys(holdings).length : null,
+          walletError,
+        };
+      } else {
+        const qs = new URLSearchParams({
+          currency,
+          amount: String(amount),
+        });
+        if (walletAddress) qs.set('wallet', walletAddress);
+        const res = await fetch(`/api/quote?${qs.toString()}`, { cache: 'no-store' });
+        data = (await res.json()) as QuoteApiPayload;
+        if (!res.ok) {
+          throw new Error(data.error || 'Could not load live CoinGecko quote.');
+        }
       }
       setQuote(data);
       setSecondsLeft(30);
@@ -201,6 +228,22 @@ export function CheckoutClient() {
 
   useEffect(() => {
     if (!showBlinkDrawer || blinkData) return;
+    if (IS_STATIC && quote) {
+      const top = quote.tokens.slice(0, 3);
+      setBlinkData({
+        title: `Pay ${merchant} · ${formatFiat(amount, currency)}`,
+        description: `${memo} — Live CoinGecko Solana quote (${quote.settlementUsdc.toFixed(2)} USDC equivalent).`,
+        icon: `${origin}/clearpay/blink-icon.svg`,
+        label: `Pay ${formatFiat(amount, currency)}`,
+        links: {
+          actions: top.map((t) => ({
+            label: `Pay ${formatTokenAmount(t.requiredTokenAmount, t.symbol)}`,
+            href: `/api/actions/pay?mint=${encodeURIComponent(t.mint)}&amount=${amount}&currency=${currency}`,
+          })),
+        },
+      });
+      return;
+    }
     const qs = new URLSearchParams({
       to: recipient,
       currency,
@@ -212,7 +255,7 @@ export function CheckoutClient() {
       .then((r) => r.json())
       .then((d: BlinkPayload) => setBlinkData(d))
       .catch(() => {});
-  }, [showBlinkDrawer, blinkData, recipient, currency, amount, merchant, memo]);
+  }, [showBlinkDrawer, blinkData, quote, origin, recipient, currency, amount, merchant, memo]);
 
   const selectedToken = useMemo<TokenQuote | null>(() => {
     if (!quote) return null;
@@ -277,24 +320,40 @@ export function CheckoutClient() {
 
     try {
       const payerAddress = walletAddress || SAMPLE_PAYER_WALLETS[0].address;
-      const res = await fetch('/api/tx', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const memoText = `ClearPay: ${formatFiat(quote.fiatAmount, quote.currency)} to ${merchant}`;
+      let built: { transactionBase64?: string; blockhash?: string; error?: string };
+      if (IS_STATIC) {
+        built = await buildPaymentTransaction({
           payer: payerAddress,
           recipient,
           mint: selectedToken.mint,
           amount: selectedToken.requiredTokenAmount,
           decimals: selectedToken.decimals,
-          memo: `ClearPay: ${formatFiat(quote.fiatAmount, quote.currency)} to ${merchant}`,
-        }),
-      });
-      const built = (await res.json()) as {
-        transactionBase64?: string;
-        blockhash?: string;
-        error?: string;
-      };
-      if (!res.ok || !built.transactionBase64 || !built.blockhash) {
+          memo: memoText,
+        });
+      } else {
+        const res = await fetch('/api/tx', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            payer: payerAddress,
+            recipient,
+            mint: selectedToken.mint,
+            amount: selectedToken.requiredTokenAmount,
+            decimals: selectedToken.decimals,
+            memo: memoText,
+          }),
+        });
+        built = (await res.json()) as {
+          transactionBase64?: string;
+          blockhash?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(built.error || 'Could not build Solana transaction.');
+        }
+      }
+      if (!built.transactionBase64 || !built.blockhash) {
         throw new Error(built.error || 'Could not build Solana transaction.');
       }
 

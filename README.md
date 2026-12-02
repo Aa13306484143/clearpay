@@ -2,6 +2,8 @@
 
 > **Built for [Long Tail: A Solana Hackathon](https://superteam.fun/earn/hackathon/long-tail) — Consumer Apps Track (Dec 2026)**
 >
+> **Live Demo**: [https://aa13306484143.github.io/clearpay/](https://aa13306484143.github.io/clearpay/)
+>
 > *Market prices & Solana DEX pool liquidity powered by [CoinGecko API](https://www.coingecko.com/en/api).*
 
 **ClearPay** lets any café, freelancer, or friend price a payment in everyday local money (`EUR`, `USD`, `GBP`, `MYR`, `NGN`, `PHP`, `CAD`, `AUD`, `JPY`, `SGD`) and lets the customer pay with **any token in their Solana wallet** — without jargon, spreadsheets, or getting burned by illiquid pools.

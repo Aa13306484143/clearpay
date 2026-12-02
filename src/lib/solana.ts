@@ -68,9 +68,9 @@ function createSplTransferInstruction(
   amountRaw: bigint,
   tokenProgramId: PublicKey = TOKEN_PROGRAM_ID,
 ): TransactionInstruction {
-  const data = Buffer.alloc(9);
-  data.writeUInt8(3, 0); // SPL Token Transfer instruction index = 3
-  data.writeBigUInt64LE(amountRaw, 1);
+  const bytes = new Uint8Array(9);
+  bytes[0] = 3; // SPL Token Transfer instruction index = 3
+  new DataView(bytes.buffer).setBigUint64(1, amountRaw, true);
   return new TransactionInstruction({
     programId: tokenProgramId,
     keys: [
@@ -78,7 +78,7 @@ function createSplTransferInstruction(
       { pubkey: destAta, isSigner: false, isWritable: true },
       { pubkey: owner, isSigner: true, isWritable: false },
     ],
-    data,
+    data: Buffer.from(bytes),
   });
 }
 

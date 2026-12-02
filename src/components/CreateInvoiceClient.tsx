@@ -21,9 +21,12 @@ import {
   formatFiat,
   getFiat,
 } from '@/lib/tokens';
-import type { QuoteResponse } from '@/lib/coingecko';
+import { buildCheckoutQuote, type QuoteResponse } from '@/lib/coingecko';
 import { QrCodeBox } from './QrCodeBox';
 import { CoinGeckoBadge } from './CoinGeckoBadge';
+
+const IS_STATIC = process.env.NEXT_PUBLIC_STATIC_EXPORT === '1';
+const BASE_PATH = IS_STATIC ? '/clearpay' : '';
 
 declare global {
   interface Window {
@@ -63,16 +66,31 @@ export function CreateInvoiceClient() {
     const timer = setTimeout(async () => {
       setLoadingQuote(true);
       try {
-        const res = await fetch(
-          `/api/quote?currency=${encodeURIComponent(currency)}&amount=${encodeURIComponent(String(numericAmount))}`,
-          { signal: controller.signal },
-        );
-        if (res.ok) {
-          const data = (await res.json()) as QuoteResponse;
-          setQuote(data);
+        if (IS_STATIC) {
+          const data = await buildCheckoutQuote({ currency, fiatAmount: numericAmount });
+          if (!controller.signal.aborted) setQuote(data);
+        } else {
+          const res = await fetch(
+            `/api/quote?currency=${encodeURIComponent(currency)}&amount=${encodeURIComponent(String(numericAmount))}`,
+            { signal: controller.signal },
+          );
+          if (res.ok) {
+            const data = (await res.json()) as QuoteResponse;
+            setQuote(data);
+          } else {
+            const data = await buildCheckoutQuote({ currency, fiatAmount: numericAmount });
+            if (!controller.signal.aborted) setQuote(data);
+          }
         }
       } catch {
-        // ignore abort/network hiccup
+        try {
+          if (!controller.signal.aborted) {
+            const data = await buildCheckoutQuote({ currency, fiatAmount: numericAmount });
+            setQuote(data);
+          }
+        } catch {
+          // ignore abort/network hiccup
+        }
       } finally {
         setLoadingQuote(false);
       }
@@ -95,8 +113,8 @@ export function CreateInvoiceClient() {
     return `/pay?${qs.toString()}`;
   }, [currency, numericAmount, merchant, memo, recipient]);
 
-  const fullPayUrl = `${origin}${checkoutPath}`;
-  const blinkActionUrl = `${origin}/api/actions/pay?${checkoutPath.split('?')[1] ?? ''}`;
+  const fullPayUrl = `${origin}${BASE_PATH}${checkoutPath}`;
+  const blinkActionUrl = `${origin}${BASE_PATH}/api/actions/pay?${checkoutPath.split('?')[1] ?? ''}`;
   const dialBlinkUrl = `https://dial.to/?action=${encodeURIComponent(`solana-action:${blinkActionUrl}`)}`;
 
   const solanaPayUri = useMemo(() => {
