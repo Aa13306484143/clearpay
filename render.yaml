@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: clearpay-solana
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: SOLANA_RPC_URL
+        value: https://api.mainnet-beta.solana.com
+      - key: COINGECKO_API_TIER
+        value: pro
