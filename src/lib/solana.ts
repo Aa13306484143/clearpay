@@ -14,7 +14,10 @@ const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xW
 const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
 export function getSolanaConnection(): Connection {
-  const rpcUrl = process.env.SOLANA_RPC_URL?.trim() || 'https://api.mainnet-beta.solana.com';
+  const rpcUrl =
+    process.env.NEXT_PUBLIC_SOLANA_RPC_URL?.trim() ||
+    process.env.SOLANA_RPC_URL?.trim() ||
+    'https://solana-rpc.publicnode.com';
   return new Connection(rpcUrl, 'confirmed');
 }
 
