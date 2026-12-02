@@ -75,8 +75,8 @@ ClearPay integrates deeply with Solana Mainnet (`src/lib/solana.ts` & `src/app/a
 
 ### Setup
 ```bash
-git clone <your-repo-url>
-cd superteam-clearpay
+git clone https://github.com/Aa13306484143/clearpay.git
+cd clearpay
 cp .env.example .env.local
 npm install
 npm run dev
