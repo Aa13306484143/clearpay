@@ -1,4 +1,5 @@
-import { FIAT_CURRENCIES, SOLANA_TOKENS, USDC_MINT, type SolanaTokenInfo } from './tokens';
+import { FIAT_CURRENCIES, SOLANA_TOKENS, USDC_MINT } from './tokens';
+import type { WalletHolding } from './solana';
 
 export type SafetyTier = 'safe' | 'caution' | 'risk';
 
@@ -26,8 +27,12 @@ export interface TokenQuote {
   safetyLabel: string;
   plainEnglishReason: string;
   walletBalance: number | null;
+  payableBalance: number | null;
   walletBalanceFiat: number | null;
   hasEnoughBalance: boolean | null;
+  payable: boolean;
+  tokenProgram?: 'native' | 'spl-token' | 'token-2022';
+  unsupportedReason?: string;
   isCustomHeldToken?: boolean;
 }
 
@@ -300,7 +305,7 @@ export function assessLiquidityGuard(params: {
     return {
       safety: 'safe',
       safetyLabel: 'Stable · Deep Pool',
-      plainEnglishReason: `Stablecoin backed by $${(liq / 1_000_000).toFixed(1)}M Solana liquidity. Near-zero slippage to settle USDC.`,
+      plainEnglishReason: `Direct ${symbol} transfer backed by $${(liq / 1_000_000).toFixed(1)}M Solana DEX liquidity (near-zero reference conversion impact).`,
       estimatedImpactPct,
     };
   }
@@ -313,7 +318,7 @@ export function assessLiquidityGuard(params: {
     return {
       safety: 'caution',
       safetyLabel: absChange >= 6 ? 'Volatile Today' : 'Moderate Liquidity',
-      plainEnglishReason: `${moveText}. Rate is locked for 30 seconds before settling USDC to the merchant.`,
+      plainEnglishReason: `${moveText}. Merchant receives ${symbol} directly; quote refreshes every 30 seconds.`,
       estimatedImpactPct,
     };
   }
@@ -322,7 +327,7 @@ export function assessLiquidityGuard(params: {
   return {
     safety: 'safe',
     safetyLabel: 'Ready · Deep Liquidity',
-    plainEnglishReason: `${liqText} verified Solana DEX liquidity — estimated swap impact under ${Math.max(0.01, estimatedImpactPct).toFixed(2)}%.`,
+    plainEnglishReason: `${liqText} verified Solana DEX liquidity — direct ${symbol} transfer with estimated reference swap impact under ${Math.max(0.01, estimatedImpactPct).toFixed(2)}%.`,
     estimatedImpactPct,
   };
 }
@@ -330,7 +335,7 @@ export function assessLiquidityGuard(params: {
 export async function buildCheckoutQuote(params: {
   currency: string;
   fiatAmount: number;
-  walletBalances?: Record<string, { amount: number; decimals: number }>;
+  walletBalances?: Record<string, WalletHolding | { amount: number; decimals: number }>;
 }): Promise<QuoteResponse> {
   const currency = (params.currency || 'EUR').toUpperCase();
   const vsKey = currency.toLowerCase();
@@ -383,8 +388,14 @@ export async function buildCheckoutQuote(params: {
 
     const balEntry = params.walletBalances?.[t.mint];
     const walletBalance = params.walletBalances ? (balEntry?.amount ?? 0) : null;
+    const payableBalance = params.walletBalances
+      ? ('payableAmount' in (balEntry ?? {}) ? (balEntry as WalletHolding).payableAmount : (balEntry?.amount ?? 0))
+      : null;
+    const tokenProgram = balEntry && 'program' in balEntry ? balEntry.program : t.isNative ? 'native' : 'spl-token';
+    const payable = balEntry && 'payable' in balEntry ? balEntry.payable : true;
+    const unsupportedReason = balEntry && 'unsupportedReason' in balEntry ? balEntry.unsupportedReason : undefined;
     const walletBalanceFiat = walletBalance != null ? walletBalance * priceFiat : null;
-    const hasEnoughBalance = walletBalance != null ? walletBalance >= requiredTokenAmount : null;
+    const hasEnoughBalance = payableBalance != null ? payable && payableBalance >= requiredTokenAmount : null;
 
     tokens.push({
       symbol: t.symbol,
@@ -407,12 +418,16 @@ export async function buildCheckoutQuote(params: {
       volume24hUsd: oc?.volume24hUsd ?? null,
       ...guard,
       walletBalance,
+      payableBalance,
       walletBalanceFiat,
       hasEnoughBalance,
+      payable,
+      tokenProgram,
+      unsupportedReason,
     });
   }
 
-  // Also include up to 12 extra SPL tokens discovered live in the user's wallet (prioritizing CoinGecko-recognized & priced pools so we never bloat the UI with 3,000 dust/spam accounts)
+  // Also include up to 12 extra SPL/Token-2022 tokens discovered live in the user's wallet
   const extraScored = extraMints
     .map((mint) => ({ mint, oc: onchain[mint], bal: params.walletBalances?.[mint] }))
     .filter((item) => item.bal && item.bal.amount > 0 && (item.oc?.priceUsd || item.oc?.topPoolLiquidityUsd))
@@ -423,6 +438,10 @@ export async function buildCheckoutQuote(params: {
     const priceUsd = oc?.priceUsd ?? 0;
     const priceFiat = priceUsd > 0 ? (priceUsd / usdcUsd) * fiatPerUsdc : 0;
     const requiredTokenAmount = priceFiat > 0 ? fiatAmount / priceFiat : 0;
+    const payableBalance = 'payableAmount' in bal ? bal.payableAmount : bal.amount;
+    const tokenProgram = 'program' in bal ? bal.program : 'spl-token';
+    const payable = 'payable' in bal ? bal.payable : true;
+    const unsupportedReason = 'unsupportedReason' in bal ? bal.unsupportedReason : undefined;
 
     const guard = assessLiquidityGuard({
       symbol: oc?.symbol ?? `${mint.slice(0, 4)}…`,
@@ -437,7 +456,7 @@ export async function buildCheckoutQuote(params: {
       mint,
       decimals: oc?.decimals ?? bal.decimals,
       accent: '#64748B',
-      badge: 'Wallet Token',
+      badge: tokenProgram === 'token-2022' ? 'Token-2022 (View Only)' : 'Wallet Token',
       imageUrl: oc?.imageUrl,
       priceUsd,
       priceFiat,
@@ -450,17 +469,21 @@ export async function buildCheckoutQuote(params: {
       volume24hUsd: oc?.volume24hUsd ?? null,
       ...guard,
       walletBalance: bal.amount,
+      payableBalance,
       walletBalanceFiat: priceFiat > 0 ? bal.amount * priceFiat : 0,
-      hasEnoughBalance: requiredTokenAmount > 0 ? bal.amount >= requiredTokenAmount : false,
+      hasEnoughBalance: requiredTokenAmount > 0 ? payable && payableBalance >= requiredTokenAmount : false,
+      payable,
+      tokenProgram,
+      unsupportedReason,
       isCustomHeldToken: true,
     });
   }
 
-  // Smart consumer sort: affordable + safe first, then safe, caution, risk
+  // Smart consumer sort: payable + affordable + safe first, unsupported/risk last
   const safetyOrder: Record<SafetyTier, number> = { safe: 0, caution: 1, risk: 2 };
   tokens.sort((a, b) => {
-    const aPayable = a.hasEnoughBalance === true && a.safety !== 'risk' ? 0 : 1;
-    const bPayable = b.hasEnoughBalance === true && b.safety !== 'risk' ? 0 : 1;
+    const aPayable = a.payable && a.hasEnoughBalance === true && a.safety !== 'risk' ? 0 : 1;
+    const bPayable = b.payable && b.hasEnoughBalance === true && b.safety !== 'risk' ? 0 : 1;
     if (aPayable !== bPayable) return aPayable - bPayable;
     if (safetyOrder[a.safety] !== safetyOrder[b.safety]) {
       return safetyOrder[a.safety] - safetyOrder[b.safety];

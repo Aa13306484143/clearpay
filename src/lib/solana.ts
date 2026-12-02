@@ -8,10 +8,26 @@ import {
 } from '@solana/web3.js';
 import { USDC_MINT, WSOL_MINT } from './tokens';
 
-const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
-const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb');
-const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
-const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
+export const TOKEN_PROGRAM_ID = new PublicKey('TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+export const TOKEN_2022_PROGRAM_ID = new PublicKey('TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb');
+export const ASSOCIATED_TOKEN_PROGRAM_ID = new PublicKey('ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL');
+export const MEMO_PROGRAM_ID = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
+
+export interface WalletHolding {
+  amount: number; // Total observed balance across wallet accounts for display
+  payableAmount: number; // Strictly spendable balance in verified primary account (native SOL or classic SPL ATA)
+  decimals: number;
+  program: 'native' | 'spl-token' | 'token-2022';
+  sourceAccount?: string;
+  payable: boolean;
+  unsupportedReason?: string;
+}
+
+export type ConfirmationOutcome =
+  | { status: 'confirmed' }
+  | { status: 'failed'; reason: string }
+  | { status: 'expired'; reason: string }
+  | { status: 'timeout'; reason: string };
 
 export function getSolanaConnection(): Connection {
   const rpcUrl =
@@ -87,10 +103,14 @@ function createSplTransferInstruction(
 
 export async function fetchWalletHoldings(
   walletAddress: string,
-): Promise<Record<string, { amount: number; decimals: number }>> {
+  connection?: Connection,
+): Promise<Record<string, WalletHolding>> {
+  if (!isValidSolanaAddress(walletAddress)) {
+    throw new Error('Invalid Solana wallet address.');
+  }
   const pubkey = new PublicKey(walletAddress);
-  const conn = getSolanaConnection();
-  const holdings: Record<string, { amount: number; decimals: number }> = {};
+  const conn = connection ?? getSolanaConnection();
+  const holdings: Record<string, WalletHolding> = {};
 
   const [lamports, splAccounts, spl2022Accounts] = await Promise.all([
     conn.getBalance(pubkey).catch(() => 0),
@@ -102,12 +122,18 @@ export async function fetchWalletHoldings(
       .catch(() => ({ value: [] })),
   ]);
 
+  const solBalance = lamports / LAMPORTS_PER_SOL;
   holdings[WSOL_MINT] = {
-    amount: lamports / LAMPORTS_PER_SOL,
+    amount: solBalance,
+    payableAmount: solBalance,
     decimals: 9,
+    program: 'native',
+    sourceAccount: pubkey.toBase58(),
+    payable: true,
   };
 
-  for (const acct of [...splAccounts.value, ...spl2022Accounts.value]) {
+  // Classic SPL Token accounts: ONLY the primary Associated Token Account (ATA) is spendable by buildPaymentTransaction
+  for (const acct of splAccounts.value) {
     const parsed = acct.account.data.parsed as {
       info?: {
         mint?: string;
@@ -118,25 +144,88 @@ export async function fetchWalletHoldings(
     const uiAmount = parsed?.info?.tokenAmount?.uiAmount ?? 0;
     const decimals = parsed?.info?.tokenAmount?.decimals ?? 6;
     if (!mint || uiAmount <= 0) continue;
-    if (holdings[mint]) {
-      holdings[mint].amount += uiAmount;
+
+    const expectedAta = getAssociatedTokenAddress(pubkey, new PublicKey(mint), TOKEN_PROGRAM_ID).toBase58();
+    const isPrimaryAta = acct.pubkey.toBase58() === expectedAta;
+
+    const existing = holdings[mint];
+    if (existing && existing.program === 'spl-token') {
+      existing.amount += uiAmount;
+      if (isPrimaryAta) {
+        existing.payableAmount += uiAmount;
+        existing.sourceAccount = expectedAta;
+        existing.payable = true;
+        existing.unsupportedReason = undefined;
+      }
     } else {
-      holdings[mint] = { amount: uiAmount, decimals };
+      holdings[mint] = {
+        amount: uiAmount,
+        payableAmount: isPrimaryAta ? uiAmount : 0,
+        decimals,
+        program: 'spl-token',
+        sourceAccount: isPrimaryAta ? expectedAta : undefined,
+        payable: isPrimaryAta,
+        unsupportedReason: isPrimaryAta
+          ? undefined
+          : 'Balance is in a non-ATA token account; only the primary classic SPL Associated Token Account is spendable.',
+      };
+    }
+  }
+
+  // Token-2022 accounts: display for transparency, explicitly mark unsupported for direct payment
+  for (const acct of spl2022Accounts.value) {
+    const parsed = acct.account.data.parsed as {
+      info?: {
+        mint?: string;
+        tokenAmount?: { uiAmount?: number | null; decimals?: number };
+      };
+    };
+    const mint = parsed?.info?.mint;
+    const uiAmount = parsed?.info?.tokenAmount?.uiAmount ?? 0;
+    const decimals = parsed?.info?.tokenAmount?.decimals ?? 6;
+    if (!mint || uiAmount <= 0) continue;
+
+    if (!holdings[mint]) {
+      holdings[mint] = {
+        amount: uiAmount,
+        payableAmount: 0,
+        decimals,
+        program: 'token-2022',
+        payable: false,
+        unsupportedReason: 'Token-2022 mints are shown for balance inspection only and are not yet supported for payment.',
+      };
     }
   }
 
   return holdings;
 }
 
-export async function buildPaymentTransaction(params: {
-  payer: string;
-  recipient: string;
-  mint: string;
-  amount: number;
-  decimals: number;
-  memo?: string;
-}): Promise<{ transactionBase64: string; blockhash: string; lastValidBlockHeight: number }> {
-  const conn = getSolanaConnection();
+export async function buildPaymentTransaction(
+  params: {
+    payer: string;
+    recipient: string;
+    mint: string;
+    amount: number;
+    decimals: number;
+    memo?: string;
+    tokenProgram?: 'native' | 'spl-token' | 'token-2022';
+  },
+  connection?: Connection,
+): Promise<{ transactionBase64: string; blockhash: string; lastValidBlockHeight: number }> {
+  if (!isValidSolanaAddress(params.payer)) {
+    throw new Error('Invalid payer Solana address.');
+  }
+  if (!isValidSolanaAddress(params.recipient)) {
+    throw new Error('Invalid merchant recipient Solana address.');
+  }
+  if (params.tokenProgram === 'token-2022') {
+    throw new Error('Token-2022 direct transfers are not supported yet.');
+  }
+  if (!Number.isFinite(params.amount) || params.amount <= 0) {
+    throw new Error('Payment amount must be greater than zero.');
+  }
+
+  const conn = connection ?? getSolanaConnection();
   const payerKey = new PublicKey(params.payer);
   const recipientKey = new PublicKey(params.recipient);
   const tx = new Transaction();
@@ -151,14 +240,17 @@ export async function buildPaymentTransaction(params: {
       }),
     );
   } else {
+    if (!isValidSolanaAddress(params.mint)) {
+      throw new Error('Invalid SPL token mint address.');
+    }
     const mintKey = new PublicKey(params.mint);
-    const sourceAta = getAssociatedTokenAddress(payerKey, mintKey);
-    const destAta = getAssociatedTokenAddress(recipientKey, mintKey);
+    const sourceAta = getAssociatedTokenAddress(payerKey, mintKey, TOKEN_PROGRAM_ID);
+    const destAta = getAssociatedTokenAddress(recipientKey, mintKey, TOKEN_PROGRAM_ID);
     const rawAmount = BigInt(Math.max(1, Math.round(params.amount * 10 ** params.decimals)));
 
-    // Ensure recipient ATA exists idempotently
-    tx.add(createAtaIdempotentInstruction(payerKey, destAta, recipientKey, mintKey));
-    tx.add(createSplTransferInstruction(sourceAta, destAta, payerKey, rawAmount));
+    // Ensure recipient classic SPL ATA exists idempotently
+    tx.add(createAtaIdempotentInstruction(payerKey, destAta, recipientKey, mintKey, TOKEN_PROGRAM_ID));
+    tx.add(createSplTransferInstruction(sourceAta, destAta, payerKey, rawAmount, TOKEN_PROGRAM_ID));
   }
 
   if (params.memo) {
@@ -185,6 +277,64 @@ export async function buildPaymentTransaction(params: {
     blockhash,
     lastValidBlockHeight,
   };
+}
+
+export async function confirmTransactionStatus(
+  params: {
+    signature: string;
+    blockhash: string;
+    lastValidBlockHeight: number;
+    timeoutMs?: number;
+  },
+  connection?: Pick<Connection, 'confirmTransaction'>,
+): Promise<ConfirmationOutcome> {
+  const conn = connection ?? getSolanaConnection();
+  const timeoutMs = params.timeoutMs ?? 25_000;
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await Promise.race([
+      conn.confirmTransaction(
+        {
+          signature: params.signature,
+          blockhash: params.blockhash,
+          lastValidBlockHeight: params.lastValidBlockHeight,
+        },
+        'confirmed',
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('CONFIRM_TIMEOUT')), timeoutMs);
+      }),
+    ]);
+
+    if (res.value.err) {
+      return {
+        status: 'failed',
+        reason: `Transaction failed on-chain: ${JSON.stringify(res.value.err)}`,
+      };
+    }
+    return { status: 'confirmed' };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg === 'CONFIRM_TIMEOUT') {
+      return {
+        status: 'timeout',
+        reason: 'Confirmation timed out after 25s. Inspect the signature on Explorer before retrying to avoid double payment.',
+      };
+    }
+    if (/expired|block height exceeded/i.test(msg)) {
+      return {
+        status: 'expired',
+        reason: 'Transaction blockhash expired before confirmation. Refresh the quote and verify Explorer before retrying.',
+      };
+    }
+    return {
+      status: 'failed',
+      reason: msg || 'Transaction confirmation failed.',
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 export function buildSolanaPayUri(params: {

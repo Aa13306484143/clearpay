@@ -1,12 +1,17 @@
-# ClearPay — Pay Local Prices with Any Solana Token
+# ClearPay — Pay Local Prices Directly on Solana
 
 > **Built for [Long Tail: A Solana Hackathon](https://superteam.fun/earn/hackathon/long-tail) — Consumer Apps Track (Dec 2026)**
 >
-> **Live Demo**: [https://aa13306484143.github.io/clearpay/](https://aa13306484143.github.io/clearpay/)
+> **Try-Without-Wallet Web Demo (Static GitHub Pages)**: [https://aa13306484143.github.io/clearpay/](https://aa13306484143.github.io/clearpay/)
 >
 > *Market prices & Solana DEX pool liquidity powered by [CoinGecko API](https://www.coingecko.com/en/api).*
 
-**ClearPay** lets any café, freelancer, or friend price a payment in everyday local money (`EUR`, `USD`, `GBP`, `MYR`, `NGN`, `PHP`, `CAD`, `AUD`, `JPY`, `SGD`) and lets the customer pay with **any token in their Solana wallet** — without jargon, spreadsheets, or getting burned by illiquid pools.
+**ClearPay** lets any café, freelancer, or friend price a payment in everyday local money (`EUR`, `USD`, `GBP`, `MYR`, `NGN`, `PHP`, `CAD`, `AUD`, `JPY`, `SGD`) and lets the customer pay directly using **verified native SOL or classic SPL tokens (primary ATA)** — with CoinGecko live FX quotes, a plain-English Liquidity Guard, and honest `Sent → Confirmed` on-chain confirmation states.
+
+### Transparent Scope: Static Web Demo vs. Full Server Mode
+- **Static GitHub Pages Demo (`out/`)**: Try without installing a wallet — runs live CoinGecko FX, GeckoTerminal pool depth checks, Liquidity Guard (including a thin-liquidity blocked example), Solana Pay QR generation, and live unsigned Solana transaction serialization directly in the browser.
+- **Full Next.js Server Runtime (`npm run start`)**: Enables server-side `/api/quote`, `/api/tx`, and public Solana Actions / Blinks endpoints (`/actions.json`, `GET/POST /api/actions/pay`).
+- **Direct Transfer Accounting**: Native SOL and classic SPL tokens (primary ATA → merchant ATA) transfer **directly in the chosen token** alongside a **Reference USDC Equivalent** from CoinGecko (no hidden swap). Token-2022 or non-ATA auxiliary balances are shown for inspection and explicitly marked *Not supported for payment*.
 
 ---
 
